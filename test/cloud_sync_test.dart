@@ -30,6 +30,7 @@ class _FakeCloudSyncService implements CloudSyncService {
 
   final _InMemoryCloudBackend backend;
   final _authController = StreamController<CloudUser?>.broadcast();
+  final _authErrorController = StreamController<String>.broadcast();
 
   bool _configured = false;
   String? _url;
@@ -51,6 +52,11 @@ class _FakeCloudSyncService implements CloudSyncService {
 
   @override
   Stream<CloudUser?> get onAuthStateChanged => _authController.stream;
+
+  @override
+  Stream<String> get onAuthError => _authErrorController.stream;
+
+  void emitAuthError(String message) => _authErrorController.add(message);
 
   @override
   Future<void> initialize({String? url, String? anonKey}) async {
@@ -171,6 +177,7 @@ class _FakeCloudSyncService implements CloudSyncService {
   @override
   void dispose() {
     _authController.close();
+    _authErrorController.close();
   }
 }
 
@@ -514,6 +521,43 @@ void main() {
 
       expect(find.byType(AuthScreen), findsOneWidget);
       expect(find.byType(HomeScreen), findsNothing);
+
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'AuthScreen surfaces OAuth callback errors from onAuthError stream',
+    (tester) async {
+      final backend = _InMemoryCloudBackend();
+      final fakeCloud = _FakeCloudSyncService(backend);
+      final controller = AppController(
+        maiaEngine: _StubMaia(),
+        stockfishEngine: _StubStockfish(),
+        cloudSyncService: fakeCloud,
+      );
+      await controller.init();
+      await controller.configureSupabase(
+        url: 'https://demo.supabase.co',
+        anonKey: 'anon-key',
+      );
+
+      await tester.pumpWidget(SuperWoodpeckerApp(controller: controller));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AuthScreen), findsOneWidget);
+      expect(find.text('Invalid API key'), findsNothing);
+
+      fakeCloud.emitAuthError('Invalid API key');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Invalid API key'), findsOneWidget);
+
+      await controller.signInWithEmail('user@chess.com', 'secret123');
+      await tester.pumpAndSettle();
+
+      expect(controller.cloudSyncError, isNull);
+      expect(find.byType(HomeScreen), findsOneWidget);
 
       controller.dispose();
     },

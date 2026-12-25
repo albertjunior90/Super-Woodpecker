@@ -63,6 +63,7 @@ abstract class CloudSyncService {
   String? get activeUrl;
   CloudUser? get currentUser;
   Stream<CloudUser?> get onAuthStateChanged;
+  Stream<String> get onAuthError;
 
   Future<void> initialize({String? url, String? anonKey});
 
@@ -106,6 +107,7 @@ class SupabaseCloudSyncService implements CloudSyncService {
   static const mobileRedirectUri = 'super-woodpecker://login-callback';
 
   final _authController = StreamController<CloudUser?>.broadcast();
+  final _authErrorController = StreamController<String>.broadcast();
   StreamSubscription<AuthState>? _authSub;
   bool _initialized = false;
   String? _activeUrl;
@@ -133,6 +135,9 @@ class SupabaseCloudSyncService implements CloudSyncService {
   @override
   Stream<CloudUser?> get onAuthStateChanged => _authController.stream;
 
+  @override
+  Stream<String> get onAuthError => _authErrorController.stream;
+
   static CloudUser _mapUser(User user) {
     final provider = user.appMetadata['provider'] as String?;
     return CloudUser(
@@ -140,6 +145,34 @@ class SupabaseCloudSyncService implements CloudSyncService {
       email: user.email,
       provider: provider,
     );
+  }
+
+  static String? _extractWebAuthError(Uri uri) {
+    final fromQuery =
+        uri.queryParameters['error_description'] ?? uri.queryParameters['error'];
+    if (fromQuery != null && fromQuery.trim().isNotEmpty) {
+      return fromQuery.trim();
+    }
+    final frag = uri.fragment;
+    if (frag.contains('error=') || frag.contains('error_description=')) {
+      try {
+        final raw =
+            frag.contains('?') ? frag.substring(frag.indexOf('?') + 1) : frag;
+        final fragParams = Uri.splitQueryString(raw);
+        final fromFrag =
+            fragParams['error_description'] ?? fragParams['error'];
+        if (fromFrag != null && fromFrag.trim().isNotEmpty) {
+          return fromFrag.trim();
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  void _emitAuthError(Object error) {
+    if (_authErrorController.isClosed) return;
+    final message = error is AuthException ? error.message : error.toString();
+    _authErrorController.add(message);
   }
 
   @override
@@ -167,10 +200,24 @@ class SupabaseCloudSyncService implements CloudSyncService {
     _activeUrl = effectiveUrl;
 
     _authSub?.cancel();
-    _authSub = _client.auth.onAuthStateChange.listen((state) {
-      final user = state.session?.user ?? _client.auth.currentUser;
-      _authController.add(user != null ? _mapUser(user) : null);
-    });
+    _authSub = _client.auth.onAuthStateChange.listen(
+      (state) {
+        final user = state.session?.user ?? _client.auth.currentUser;
+        if (!_authController.isClosed) {
+          _authController.add(user != null ? _mapUser(user) : null);
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        _emitAuthError(error);
+      },
+    );
+
+    if (kIsWeb && _client.auth.currentUser == null) {
+      final webError = _extractWebAuthError(Uri.base);
+      if (webError != null) {
+        _emitAuthError(webError);
+      }
+    }
   }
 
   void _ensureReady() {
@@ -427,5 +474,6 @@ class SupabaseCloudSyncService implements CloudSyncService {
   void dispose() {
     _authSub?.cancel();
     _authController.close();
+    _authErrorController.close();
   }
 }

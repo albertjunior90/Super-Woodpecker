@@ -48,6 +48,8 @@ class AppController extends ChangeNotifier {
   late final GameAnalyzer _analyzer;
   final CloudSyncService _cloud;
   StreamSubscription<CloudUser?>? _cloudAuthSub;
+  StreamSubscription<String>? _cloudAuthErrorSub;
+  bool _cloudInitAttempted = false;
   bool _disposed = false;
 
   ConnectedAccount? lichessAccount;
@@ -122,6 +124,23 @@ class AppController extends ChangeNotifier {
   bool isGameInAnyCollection(ChessGameSummary game) =>
       collections.any((c) => c.containsGame(game.uniqueKey));
 
+  /// Initializes Supabase before the first frame when compile-time credentials
+  /// are provided so OAuth deep links and web callbacks are handled on startup.
+  Future<void> initCloud() async {
+    if (_cloudInitAttempted) return;
+    _cloudInitAttempted = true;
+    _attachCloudAuthListener();
+    final savedSupabase = await _storage.loadSupabaseConfig();
+    try {
+      await _cloud.initialize(
+        url: savedSupabase.url,
+        anonKey: savedSupabase.anonKey,
+      );
+    } catch (e) {
+      cloudSyncError = e.toString();
+    }
+  }
+
   Future<void> init() async {
     lichessAccount = await _storage.loadLichessAccount();
     chessComAccount = await _storage.loadChessComAccount();
@@ -136,15 +155,12 @@ class AppController extends ChangeNotifier {
     final persistedAnalyses = await _storage.loadCollectedAnalyses();
     _analysisCache.addAll(persistedAnalyses);
 
-    final savedSupabase = await _storage.loadSupabaseConfig();
     try {
-      await _cloud.initialize(
-        url: savedSupabase.url,
-        anonKey: savedSupabase.anonKey,
-      );
-      _attachCloudAuthListener();
-    } catch (e) {
-      cloudSyncError = e.toString();
+      if (!_cloudInitAttempted) {
+        await initCloud();
+      } else {
+        _attachCloudAuthListener();
+      }
     } finally {
       isInitialized = true;
     }
@@ -164,10 +180,18 @@ class AppController extends ChangeNotifier {
     _cloudAuthSub = _cloud.onAuthStateChanged.listen((user) {
       if (_disposed) return;
       if (user != null) {
+        cloudSyncError = null;
+        notifyListeners();
         unawaited(syncWithCloud());
       } else {
         notifyListeners();
       }
+    });
+    _cloudAuthErrorSub?.cancel();
+    _cloudAuthErrorSub = _cloud.onAuthError.listen((message) {
+      if (_disposed) return;
+      cloudSyncError = message;
+      notifyListeners();
     });
   }
 
@@ -183,8 +207,8 @@ class AppController extends ChangeNotifier {
       );
     }
     await _storage.saveSupabaseConfig(url: cleanUrl, anonKey: cleanKey);
-    await _cloud.initialize(url: cleanUrl, anonKey: cleanKey);
     _attachCloudAuthListener();
+    await _cloud.initialize(url: cleanUrl, anonKey: cleanKey);
     cloudSyncError = null;
     notifyListeners();
   }
@@ -927,6 +951,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _cloudAuthSub?.cancel();
+    _cloudAuthErrorSub?.cancel();
     _cloud.dispose();
     _maiaEngine.dispose();
     _stockfishEngine.dispose();

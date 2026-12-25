@@ -3,9 +3,13 @@ import 'package:flutter/material.dart';
 import 'routing/app_routes.dart';
 import 'state/app_controller.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const SuperWoodpeckerApp());
+  final controller = AppController();
+  if (controller.hasCompileTimeCloudConfig) {
+    await controller.initCloud();
+  }
+  runApp(SuperWoodpeckerApp(controller: controller));
 }
 
 class SuperWoodpeckerApp extends StatefulWidget {
